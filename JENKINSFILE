@@ -1,59 +1,114 @@
+// CP1.A - Reto 1: pipeline de CI completo ejecutado en un único nodo (principal).
 pipeline {
-    agent any
+    agent { label 'principal' }
 
-     stages {
+    options {
+        skipDefaultCheckout()
+        timestamps()
+    }
+
+    stages {
         stage('Get Code') {
             steps {
-                // Obtener código del repo
-                git 'https://github.com/anieto-unir/helloworld.git'
+                checkout scm
+                sh 'whoami; hostname; echo "WORKSPACE=$WORKSPACE"; ls -la'
             }
         }
 
-    stage('Build') {
-        steps {
-            echo 'Eyyyy, esto es Python. No hay que compilar nada!!!'
-	    echo WORKSPACE
-	    bat 'dir'
-        }
-    }
-
-    stage('Tests')
-    {
-        parallel {
-
-            stage('Unit') {
-                steps {
-                    catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                        bat '''
-                                set PYTHONPATH=%WORKSPACE%
-                                pytest --junitxml=result-unit.xml test\\unit
-                        '''
-                    }
-                }
-            }
-            
-            stage('Rest') {
-                steps {
-                    bat '''
-                        set FLASK_APP=app\\api.py
-                        set FLASK_ENV=development
-                        start flask run
-                        start java -jar C:\\Unir\\Ejercicios\\wiremock\\wiremock-jre8-standalone-2.28.0.jar --port 9090 --root-dir test\\wiremock
-
-						ping 127.0.0.1 -n 5
-
-                        set PYTHONPATH=%WORKSPACE%
-                        pytest --junitxml=result-rest.xml test\\rest
+        stage('Unit') {
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    // Una sola ejecución de las unitarias sirve también para medir la cobertura
+                    sh '''
+                        export PYTHONPATH="$WORKSPACE"
+                        coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
+                            -m pytest --junitxml=result-unit.xml test/unit
+                        coverage xml
                     '''
-                }    
-            }    
+                }
+                junit 'result-unit.xml'
+            }
+        }
+
+        stage('Rest') {
+            steps {
+                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
+                    sh '''
+                        export FLASK_APP=app.api:api_application
+                        nohup flask run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
+                        nohup java -jar "$WIREMOCK_JAR" --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
+
+                        for i in $(seq 1 30); do
+                            curl -s -o /dev/null http://127.0.0.1:5000/ \
+                              && curl -s -o /dev/null http://127.0.0.1:9090/__admin/mappings && break
+                            sleep 1
+                        done
+
+                        export PYTHONPATH="$WORKSPACE"
+                        pytest --junitxml=result-rest.xml test/rest
+                    '''
+                }
+                junit 'result-rest.xml'
+            }
+        }
+
+        stage('Static') {
+            steps {
+                sh 'flake8 --format=pylint --exit-zero app > flake8.out'
+                recordIssues tools: [flake8(name: 'Flake8', pattern: 'flake8.out')],
+                    qualityGates: [
+                        [threshold: 8,  type: 'TOTAL', criticality: 'UNSTABLE'],
+                        [threshold: 10, type: 'TOTAL', criticality: 'FAILURE']
+                    ]
+            }
+        }
+
+        stage('Security') {
+            steps {
+                sh '''
+                    bandit --exit-zero -r . -f custom -o bandit.out \
+                        --msg-template "{abspath}:{line}: [{test_id}] {msg}"
+                '''
+                recordIssues tools: [pyLint(name: 'Bandit', pattern: 'bandit.out')],
+                    qualityGates: [
+                        [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE'],
+                        [threshold: 4, type: 'TOTAL', criticality: 'FAILURE']
+                    ]
+            }
+        }
+
+        stage('Coverage') {
+            steps {
+                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                    sourceCodeRetention: 'EVERY_BUILD',
+                    qualityGates: [
+                        [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
+                    ]
+            }
+        }
+
+        stage('Performance') {
+            steps {
+                sh '''
+                    export FLASK_APP=app.api:api_application
+                    nohup flask run --host 127.0.0.1 --port 5000 > flask-perf.log 2>&1 &
+                    for i in $(seq 1 30); do
+                        curl -s -o /dev/null http://127.0.0.1:5000/ && break
+                        sleep 1
+                    done
+                    jmeter -n -t test/jmeter/flask.jmx -f -l flask.jtl
+                '''
+                perfReport sourceDataFiles: 'flask.jtl'
+            }
         }
     }
-    
-    stage ('Results') {
-        steps {
-            junit 'result*.xml'
+
+    post {
+        always {
+            cleanWs()
         }
     }
-  }
 }

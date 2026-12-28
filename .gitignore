@@ -1,4 +1,10 @@
 result.xml
 __pycache__
 .pytest_cache
+.coverage
+coverage.xml
+result-*.xml
+*.out
+*.jtl
+*.log
 .env
