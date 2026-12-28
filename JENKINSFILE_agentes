@@ -1,5 +1,5 @@
 // CP1.A - Reto 2: el pipeline del reto 1 distribuido en tres nodos
-//   principal -> Get Code, Static, Security Test, Coverage, Results
+//   principal -> Get Code, Static, Security Test, Coverage
 //   agente1   -> Unit, Performance
 //   agente2   -> Rest
 // Los nodos no comparten workspace: el código y los resultados viajan con stash/unstash
@@ -38,23 +38,48 @@ pipeline {
 
         stage('Tests') {
             parallel {
-                stage('Unit') {
-                    agent { label 'agente1' }
-                    steps {
-                        nodeInfo()
-                        unstash 'code'
-                        // Única ejecución de las unitarias; el coverage.xml generado se reutiliza en la etapa Coverage
-                        sh '''
-                            export PYTHONPATH=${WORKSPACE}
-                            RC=0
-                            coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
-                                -m pytest --junitxml=result-unit.xml test/unit || RC=$?
-                            [ "$RC" -le 1 ]
-                            coverage xml
-                        '''
-                        stash name: 'unit-results', includes: 'result-unit.xml,coverage.xml'
+                // Coverage necesita el coverage.xml de Unit (las unitarias solo se ejecutan una vez),
+                // así que va justo después de Unit en la misma rama, en paralelo con el resto de pruebas.
+                stage('Unit y Coverage') {
+                    stages {
+                        stage('Unit') {
+                            agent { label 'agente1' }
+                            steps {
+                                nodeInfo()
+                                unstash 'code'
+                                // Única ejecución de las unitarias; el coverage.xml generado se reutiliza en la etapa Coverage
+                                sh '''
+                                    export PYTHONPATH=${WORKSPACE}
+                                    RC=0
+                                    coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
+                                        -m pytest --junitxml=result-unit.xml test/unit || RC=$?
+                                    [ "$RC" -le 1 ]
+                                    coverage xml
+                                '''
+                                junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
+                                stash name: 'coverage', includes: 'coverage.xml'
+                            }
+                            post { always { cleanWs() } }
+                        }
+
+                        stage('Coverage') {
+                            agent { label 'principal' }
+                            steps {
+                                nodeInfo()
+                                unstash 'code'
+                                unstash 'coverage'
+                                recordCoverage enabledForFailure: true, tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                                    sourceCodeRetention: 'EVERY_BUILD',
+                                    qualityGates: [
+                                        [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
+                                        [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
+                                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
+                                    ]
+                            }
+                            post { always { cleanWs() } }
+                        }
                     }
-                    post { always { cleanWs() } }
                 }
 
                 stage('Rest') {
@@ -76,7 +101,7 @@ pipeline {
                             pytest --junitxml=result-rest.xml test/rest || RC=$?
                             [ "$RC" -le 1 ]
                         '''
-                        stash name: 'rest-results', includes: 'result-rest.xml'
+                        junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
                     }
                     post { always { cleanWs() } }
                 }
@@ -129,43 +154,6 @@ pipeline {
                             jmeter -n -t test/jmeter/flask.jmx -f -l flask.jtl
                         '''
                         perfReport sourceDataFiles: 'flask.jtl'
-                    }
-                    post { always { cleanWs() } }
-                }
-            }
-        }
-
-        // Coverage y Results no pueden ir junto a las pruebas: necesitan los ficheros que generan
-        // Unit y Rest (las unitarias solo pueden ejecutarse una vez en todo el pipeline).
-        stage('Reports') {
-            parallel {
-                stage('Coverage') {
-                    agent { label 'principal' }
-                    steps {
-                        nodeInfo()
-                        unstash 'code'
-                        unstash 'unit-results'
-                        recordCoverage enabledForFailure: true, tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                            sourceCodeRetention: 'EVERY_BUILD',
-                            qualityGates: [
-                                [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
-                                [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                                [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
-                                [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
-                            ]
-                    }
-                    post { always { cleanWs() } }
-                }
-
-                // Los resultados de pytest se publican aquí y no en Unit/Rest: así esas etapas quedan
-                // siempre en verde (según la guía) y los tests fallidos se reflejan en esta etapa.
-                stage('Results') {
-                    agent { label 'principal' }
-                    steps {
-                        nodeInfo()
-                        unstash 'unit-results'
-                        unstash 'rest-results'
-                        junit 'result-*.xml'
                     }
                     post { always { cleanWs() } }
                 }

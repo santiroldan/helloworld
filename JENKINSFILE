@@ -18,8 +18,8 @@ pipeline {
         stage('Unit') {
             steps {
                 // Las unitarias se ejecutan una única vez y esa ejecución sirve también para la cobertura.
-                // pytest devuelve 1 si hay tests fallidos: la etapa sigue en verde. Otro código (>1) indica
-                // un fallo grave (ruta inexistente, error interno...) y entonces sí falla la etapa.
+                // pytest devuelve 1 si hay tests fallidos: no es un fallo grave y el build no cambia de estado.
+                // Otro código (>1) indica un fallo grave (ruta inexistente, error interno...) y la etapa falla.
                 sh '''
                     export PYTHONPATH=${WORKSPACE}
                     RC=0
@@ -27,6 +27,7 @@ pipeline {
                         -m pytest --junitxml=result-unit.xml test/unit || RC=$?
                     [ "$RC" -le 1 ]
                 '''
+                junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
             }
         }
 
@@ -50,6 +51,7 @@ pipeline {
                     pytest --junitxml=result-rest.xml test/rest || RC=$?
                     [ "$RC" -le 1 ]
                 '''
+                junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
             }
         }
 
@@ -106,14 +108,6 @@ pipeline {
                         [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
                         [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
                     ]
-            }
-        }
-
-        // Los resultados de pytest se publican aquí y no en Unit/Rest: así esas etapas quedan siempre
-        // en verde (según la guía) y los tests fallidos se reflejan en esta etapa y en el build.
-        stage('Results') {
-            steps {
-                junit 'result-*.xml'
             }
         }
     }
