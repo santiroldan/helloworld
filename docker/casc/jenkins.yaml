@@ -1,0 +1,63 @@
+jenkins:
+  systemMessage: "UNIR DevOps & Cloud - CP1 (Jenkins en Docker)"
+  numExecutors: 2
+  labelString: "principal"
+  securityRealm:
+    local:
+      allowsSignup: false
+      users:
+        - id: "${JENKINS_ADMIN_USER}"
+          password: "${JENKINS_ADMIN_PASSWORD}"
+  authorizationStrategy:
+    loggedInUsersCanDoAnything:
+      allowAnonymousRead: false
+  nodes:
+    - permanent:
+        name: "agente1"
+        labelString: "agente1"
+        numExecutors: 2
+        remoteFS: "/home/jenkins/agent"
+        retentionStrategy: "always"
+        launcher:
+          inbound:
+            webSocket: true
+    - permanent:
+        name: "agente2"
+        labelString: "agente2"
+        numExecutors: 2
+        remoteFS: "/home/jenkins/agent"
+        retentionStrategy: "always"
+        launcher:
+          inbound:
+            webSocket: true
+
+unclassified:
+  location:
+    url: "http://localhost:8080/"
+
+jobs:
+  - script: |
+      def repo = System.getenv('REPO_URL')
+      pipelineJob('CP1-A-pipeline-CI') {
+        description('Reto 1 (rama master) y reto 3 (rama feature_fix_coverage): mismo job para ver la evolucion de la cobertura')
+        parameters {
+          choiceParam('RAMA', ['master', 'feature_fix_coverage'], 'Rama del repositorio a construir')
+        }
+        definition {
+          cpsScm {
+            scm { git { remote { url(repo) }; branch('*/^${RAMA}') } }
+            scriptPath('JENKINSFILE')
+            lightweight(false)
+          }
+        }
+      }
+      pipelineJob('CP1-A-reto2-agentes') {
+        description('Reto 2: pipeline distribuido en principal + agente1 + agente2 (rama master)')
+        definition {
+          cpsScm {
+            scm { git { remote { url(repo) }; branch('*/master') } }
+            scriptPath('JENKINSFILE_agentes')
+            lightweight(true)
+          }
+        }
+      }

@@ -1,0 +1,51 @@
+name: unir-cp1
+
+x-agent: &agent
+  build:
+    context: ./docker
+    dockerfile: agent/Dockerfile
+  image: unir-cp1/agent
+  depends_on: [jenkins]
+  restart: unless-stopped
+
+services:
+  jenkins:
+    build:
+      context: ./docker
+      dockerfile: controller/Dockerfile
+    image: unir-cp1/jenkins
+    hostname: jenkins-principal
+    environment:
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin}
+      REPO_URL: ${REPO_URL:-https://github.com/santiroldan/helloworld.git}
+      CASC_JENKINS_CONFIG: /usr/share/jenkins/casc/jenkins.yaml
+      JAVA_OPTS: -Djenkins.install.runSetupWizard=false
+    ports:
+      - "8080:8080"
+    volumes:
+      - jenkins_home:/var/jenkins_home
+    restart: unless-stopped
+
+  agente1:
+    <<: *agent
+    hostname: agente1
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: agente1
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin}
+      JENKINS_WEB_SOCKET: "true"
+
+  agente2:
+    <<: *agent
+    hostname: agente2
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: agente2
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:-admin}
+      JENKINS_WEB_SOCKET: "true"
+
+volumes:
+  jenkins_home:
