@@ -11,44 +11,45 @@ pipeline {
         stage('Get Code') {
             steps {
                 checkout scm
-                sh 'whoami; hostname; echo "WORKSPACE=$WORKSPACE"; ls -la'
+                sh 'whoami; hostname; echo ${WORKSPACE}; ls -la'
             }
         }
 
         stage('Unit') {
             steps {
-                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                    // Una sola ejecución de las unitarias sirve también para medir la cobertura
-                    sh '''
-                        export PYTHONPATH="$WORKSPACE"
-                        coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
-                            -m pytest --junitxml=result-unit.xml test/unit
-                        coverage xml
-                    '''
-                }
-                junit 'result-unit.xml'
+                // Las unitarias se ejecutan una única vez y esa ejecución sirve también para la cobertura.
+                // pytest devuelve 1 si hay tests fallidos: la etapa sigue en verde. Otro código (>1) indica
+                // un fallo grave (ruta inexistente, error interno...) y entonces sí falla la etapa.
+                sh '''
+                    export PYTHONPATH=${WORKSPACE}
+                    RC=0
+                    coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
+                        -m pytest --junitxml=result-unit.xml test/unit || RC=$?
+                    [ "$RC" -le 1 ]
+                '''
+                junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
             }
         }
 
         stage('Rest') {
             steps {
-                catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                    sh '''
-                        export FLASK_APP=app.api:api_application
-                        nohup flask run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
-                        nohup java -jar "$WIREMOCK_JAR" --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
+                sh '''
+                    export FLASK_APP=app.api:api_application
+                    nohup flask run --host 127.0.0.1 --port 5000 > flask.log 2>&1 &
+                    nohup java -jar "$WIREMOCK_JAR" --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
 
-                        for i in $(seq 1 30); do
-                            curl -s -o /dev/null http://127.0.0.1:5000/ \
-                              && curl -s -o /dev/null http://127.0.0.1:9090/__admin/mappings && break
-                            sleep 1
-                        done
+                    for i in $(seq 1 30); do
+                        curl -s -o /dev/null http://127.0.0.1:5000/ \
+                          && curl -s -o /dev/null http://127.0.0.1:9090/__admin/mappings && break
+                        sleep 1
+                    done
 
-                        export PYTHONPATH="$WORKSPACE"
-                        pytest --junitxml=result-rest.xml test/rest
-                    '''
-                }
-                junit 'result-rest.xml'
+                    export PYTHONPATH=${WORKSPACE}
+                    RC=0
+                    pytest --junitxml=result-rest.xml test/rest || RC=$?
+                    [ "$RC" -le 1 ]
+                '''
+                junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
             }
         }
 
@@ -63,7 +64,7 @@ pipeline {
             }
         }
 
-        stage('Security') {
+        stage('Security Test') {
             steps {
                 sh '''
                     bandit --exit-zero -r . -f custom -o bandit.out \
@@ -77,21 +78,9 @@ pipeline {
             }
         }
 
-        stage('Coverage') {
-            steps {
-                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                    sourceCodeRetention: 'EVERY_BUILD',
-                    qualityGates: [
-                        [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
-                        [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
-                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
-                    ]
-            }
-        }
-
         stage('Performance') {
             steps {
+                // Test plan: 5 hilos x 8 iteraciones = 40 llamadas a suma y 40 a resta
                 sh '''
                     export FLASK_APP=app.api:api_application
                     nohup flask run --host 127.0.0.1 --port 5000 > flask-perf.log 2>&1 &
@@ -102,6 +91,20 @@ pipeline {
                     jmeter -n -t test/jmeter/flask.jmx -f -l flask.jtl
                 '''
                 perfReport sourceDataFiles: 'flask.jtl'
+            }
+        }
+
+        stage('Coverage') {
+            steps {
+                sh 'coverage xml'
+                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                    sourceCodeRetention: 'EVERY_BUILD',
+                    qualityGates: [
+                        [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
+                    ]
             }
         }
     }

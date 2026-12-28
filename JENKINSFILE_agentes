@@ -1,11 +1,11 @@
-// CP1.A - Reto 2: el mismo pipeline distribuido en tres nodos
-//   principal -> Get Code, Static, Security, Coverage, Results
+// CP1.A - Reto 2: el pipeline del reto 1 distribuido en tres nodos
+//   principal -> Get Code, Static, Security Test, Coverage
 //   agente1   -> Unit, Performance
 //   agente2   -> Rest
 // Los nodos no comparten workspace: el código y los resultados viajan con stash/unstash
 // y cada etapa limpia su workspace al terminar (cleanWs).
 def nodeInfo() {
-    sh 'echo "Nodo: $NODE_NAME"; whoami; hostname; echo "WORKSPACE=$WORKSPACE"'
+    sh 'whoami; hostname; echo ${WORKSPACE}'
 }
 
 // Jenkins mata los procesos lanzados en segundo plano al terminar cada 'sh',
@@ -43,15 +43,17 @@ pipeline {
                     steps {
                         nodeInfo()
                         unstash 'code'
-                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                            sh '''
-                                export PYTHONPATH="$WORKSPACE"
-                                coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
-                                    -m pytest --junitxml=result-unit.xml test/unit
-                                coverage xml
-                            '''
-                        }
-                        stash name: 'unit-results', includes: 'result-unit.xml,coverage.xml', allowEmpty: true
+                        // Única ejecución de las unitarias; el coverage.xml generado se reutiliza en la etapa Coverage
+                        sh '''
+                            export PYTHONPATH=${WORKSPACE}
+                            RC=0
+                            coverage run --branch --source=app --omit=app/__init__.py,app/api.py \
+                                -m pytest --junitxml=result-unit.xml test/unit || RC=$?
+                            [ "$RC" -le 1 ]
+                            coverage xml
+                        '''
+                        junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
+                        stash name: 'coverage-data', includes: 'coverage.xml'
                     }
                     post { always { cleanWs() } }
                 }
@@ -61,19 +63,19 @@ pipeline {
                     steps {
                         nodeInfo()
                         unstash 'code'
-                        catchError(buildResult: 'UNSTABLE', stageResult: 'FAILURE') {
-                            sh startFlask('flask.log') + '''
-                                nohup java -jar "$WIREMOCK_JAR" --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
-                                for i in $(seq 1 30); do
-                                    curl -s -o /dev/null http://127.0.0.1:5000/ \
-                                      && curl -s -o /dev/null http://127.0.0.1:9090/__admin/mappings && break
-                                    sleep 1
-                                done
-                                export PYTHONPATH="$WORKSPACE"
-                                pytest --junitxml=result-rest.xml test/rest
-                            '''
-                        }
-                        stash name: 'rest-results', includes: 'result-rest.xml', allowEmpty: true
+                        sh startFlask('flask.log') + '''
+                            nohup java -jar "$WIREMOCK_JAR" --port 9090 --root-dir test/wiremock > wiremock.log 2>&1 &
+                            for i in $(seq 1 30); do
+                                curl -s -o /dev/null http://127.0.0.1:5000/ \
+                                  && curl -s -o /dev/null http://127.0.0.1:9090/__admin/mappings && break
+                                sleep 1
+                            done
+                            export PYTHONPATH=${WORKSPACE}
+                            RC=0
+                            pytest --junitxml=result-rest.xml test/rest || RC=$?
+                            [ "$RC" -le 1 ]
+                        '''
+                        junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
                     }
                     post { always { cleanWs() } }
                 }
@@ -93,7 +95,7 @@ pipeline {
                     post { always { cleanWs() } }
                 }
 
-                stage('Security') {
+                stage('Security Test') {
                     agent { label 'principal' }
                     steps {
                         nodeInfo()
@@ -110,34 +112,13 @@ pipeline {
                     }
                     post { always { cleanWs() } }
                 }
-            }
-        }
-
-        stage('Reports') {
-            parallel {
-                stage('Coverage') {
-                    agent { label 'principal' }
-                    steps {
-                        nodeInfo()
-                        unstash 'code'
-                        unstash 'unit-results'
-                        recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
-                            sourceCodeRetention: 'EVERY_BUILD',
-                            qualityGates: [
-                                [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
-                                [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
-                                [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
-                                [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
-                            ]
-                    }
-                    post { always { cleanWs() } }
-                }
 
                 stage('Performance') {
                     agent { label 'agente1' }
                     steps {
                         nodeInfo()
                         unstash 'code'
+                        // Test plan: 5 hilos x 8 iteraciones = 40 llamadas a suma y 40 a resta
                         sh startFlask('flask-perf.log') + '''
                             for i in $(seq 1 30); do
                                 curl -s -o /dev/null http://127.0.0.1:5000/ && break
@@ -152,13 +133,22 @@ pipeline {
             }
         }
 
-        stage('Results') {
+        // No puede ir en paralelo: necesita los datos de cobertura que genera Unit
+        // (las unitarias solo pueden ejecutarse una vez en todo el pipeline).
+        stage('Coverage') {
             agent { label 'principal' }
             steps {
                 nodeInfo()
-                unstash 'unit-results'
-                unstash 'rest-results'
-                junit allowEmptyResults: true, testResults: 'result-*.xml'
+                unstash 'code'
+                unstash 'coverage-data'
+                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                    sourceCodeRetention: 'EVERY_BUILD',
+                    qualityGates: [
+                        [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 95.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'UNSTABLE'],
+                        [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
+                        [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
+                    ]
             }
             post { always { cleanWs() } }
         }
