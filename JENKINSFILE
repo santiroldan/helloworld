@@ -27,7 +27,6 @@ pipeline {
                         -m pytest --junitxml=result-unit.xml test/unit || RC=$?
                     [ "$RC" -le 1 ]
                 '''
-                junit testResults: 'result-unit.xml', skipMarkingBuildUnstable: true
             }
         }
 
@@ -49,14 +48,13 @@ pipeline {
                     pytest --junitxml=result-rest.xml test/rest || RC=$?
                     [ "$RC" -le 1 ]
                 '''
-                junit testResults: 'result-rest.xml', skipMarkingBuildUnstable: true
             }
         }
 
         stage('Static') {
             steps {
                 sh 'flake8 --format=pylint --exit-zero app > flake8.out'
-                recordIssues tools: [flake8(name: 'Flake8', pattern: 'flake8.out')],
+                recordIssues enabledForFailure: true, tools: [flake8(name: 'Flake8', pattern: 'flake8.out')],
                     qualityGates: [
                         [threshold: 8,  type: 'TOTAL', criticality: 'UNSTABLE'],
                         [threshold: 10, type: 'TOTAL', criticality: 'FAILURE']
@@ -70,7 +68,7 @@ pipeline {
                     bandit --exit-zero -r . -f custom -o bandit.out \
                         --msg-template "{abspath}:{line}: [{test_id}] {msg}"
                 '''
-                recordIssues tools: [pyLint(name: 'Bandit', pattern: 'bandit.out')],
+                recordIssues enabledForFailure: true, tools: [pyLint(name: 'Bandit', pattern: 'bandit.out')],
                     qualityGates: [
                         [threshold: 2, type: 'TOTAL', criticality: 'UNSTABLE'],
                         [threshold: 4, type: 'TOTAL', criticality: 'FAILURE']
@@ -97,7 +95,7 @@ pipeline {
         stage('Coverage') {
             steps {
                 sh 'coverage xml'
-                recordCoverage tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
+                recordCoverage enabledForFailure: true, tools: [[parser: 'COBERTURA', pattern: 'coverage.xml']],
                     sourceCodeRetention: 'EVERY_BUILD',
                     qualityGates: [
                         [threshold: 85.0, metric: 'LINE',   baseline: 'PROJECT', criticality: 'FAILURE'],
@@ -105,6 +103,14 @@ pipeline {
                         [threshold: 80.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'FAILURE'],
                         [threshold: 90.0, metric: 'BRANCH', baseline: 'PROJECT', criticality: 'UNSTABLE']
                     ]
+            }
+        }
+
+        // Los resultados de pytest se publican aquí y no en Unit/Rest: así esas etapas quedan siempre
+        // en verde (según la guía) y los tests fallidos se reflejan en esta etapa y en el build.
+        stage('Results') {
+            steps {
+                junit 'result-*.xml'
             }
         }
     }
