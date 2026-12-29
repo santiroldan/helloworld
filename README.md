@@ -50,7 +50,8 @@ de 96,8 % / 83,3 % (master) a 100 % / 100 % (feature_fix_coverage).
 
 *Manage Jenkins → Nodes →* `Built-In Node`, `agente1` y `agente2` *→ Configure →* `Number of executors` = 1
 y relanza `CP1-A-reto2-agentes`. De las 5 etapas paralelas solo arrancan 3 a la vez (una por nodo):
-`Security Test` espera a `Static` en el principal y `Performance` espera a `Unit` en `agente1`
+en el principal, `Static` y `Security Test` se ejecutan una detrás de otra, y en `agente1` lo mismo ocurre con `Unit`
+y `Performance` (el orden depende de Jenkins); `Coverage` se retrasa porque depende de `Unit`
 (se ve en las marcas de tiempo de los `Running on ...` y en que ya no aparecen workspaces `...@2`).
 Para volver a 2 executors, repite el cambio o reinicia de cero con `docker compose down -v && docker compose up -d`.
 
